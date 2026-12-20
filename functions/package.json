@@ -1,0 +1,21 @@
+{
+  "name": "cardapio-pratiko-functions",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Cloud Functions opcionais (plano Firebase Blaze) para integração segura com o Checkout Integrado da InfinitePay.",
+  "engines": {
+    "node": "22"
+  },
+  "main": "lib/index.js",
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.5.0",
+    "firebase-functions": "^6.5.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.2"
+  }
+}

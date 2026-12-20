@@ -1,0 +1,413 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — CARDAPIO-PRATIKO (MVP — Loja Única)
+// ===============================================================
+//
+// All monetary values are stored as integer cents (e.g., 990 = R$ 9,90).
+//
+// Collection: admins
+// Document ID: {adminId} (Firebase Auth UID; created/managed only via Firebase Console)
+// Fields:
+//   - email: string (required)
+//   - role: 'admin' (required)
+//   - active: bool (required; checked by isAdmin())
+// Access:
+//   - get: only the authenticated user reading their own document (for login verification)
+//   - list, write: denied (zero enumeration, zero client-side privilege escalation)
+//
+// Collection: storeConfig
+// Document ID: 'main' (singleton)
+// Fields (14 required + 1 optional on create and update; compatible with setDoc(..., { merge: true })):
+//   - name: string (required, 2..100)
+//   - legalName: string (required, 2..120)
+//   - cnpj: string (required, 11..20)
+//   - whatsappNumber: string (required, empty "" or 10..15 digits)
+//   - address: string (required, 5..250)
+//   - openingHoursText: string (required, 0..250)
+//   - isOpen: bool (required)
+//   - deliveryEnabled: bool (required; at least one of deliveryEnabled/pickupEnabled must be true)
+//   - pickupEnabled: bool (required)
+//   - deliveryFee: int (required, 0..500000 cents)
+//   - minOrderValue: int (required, 0..5000000 cents)
+//   - paymentMethods: list of strings (required, 1..5 items, subset of ['pix', 'credit_card', 'debit_card', 'cash', 'infinitepay'])
+//   - pixKey: string (required, 0..140)
+//   - infinitePayHandle: string (optional for backward compatibility; "" or ^[a-zA-Z0-9._-]{2,60}$)
+//   - updatedAt: int (required, epoch ms >= 0)
+// Access:
+//   - get: public for docId == 'main' (no public list)
+//   - list, create, update, delete: admin only for docId == 'main'
+//
+// Collection: categories
+// Document ID: auto-generated
+// Fields (all 4 required):
+//   - name: string (2..60)
+//   - slug: string (2..80, lowercase alphanumeric + hyphens)
+//   - order: int (0..100000)
+//   - active: bool (false = hidden from public catalog)
+// Access:
+//   - read: public only where active == true; admin reads all
+//   - create, update, delete: admin only (supports partial updateDoc({ active }))
+//
+// Collection: products
+// Document ID: auto-generated
+// Fields:
+//   - categoryId: string (required, 1..128)
+//   - name: string (required, 2..100)
+//   - slug: string (required, 2..80, lowercase alphanumeric + hyphens)
+//   - description: string (required, 0..500)
+//   - imageUrl: string (required, "" or /assets/... without ".." or https://... with allowed image extension, <= 500)
+//   - price: int (required, 1..5000000 cents)
+//   - promotionalPrice: int | null (optional, 1..(price - 1) when non-null)
+//   - hasVariants: bool (required)
+//   - variantLabel: string (optional, 0..60)
+//   - variants: list of ProductVariant maps (optional when hasVariants == false; 1..20 items when hasVariants == true)
+//   - servesCount: int | null (optional, 1..50 when non-null)
+//   - isFeatured: bool (required)
+//   - isDailySpecial: bool (required)
+//   - available: bool (required)
+//   - active: bool (required; false = hidden from public catalog)
+//   - order: int (required, 0..100000)
+// Access:
+//   - read: public only where active == true; admin reads all
+//   - create, update, delete: admin only (supports partial updateDoc({ available }))
+//
+// Collection: orders
+// Document ID: auto-generated
+// Fields (all 13 required on client create; all except status are immutable after creation;
+//         online payment fields like paymentStatus/paidAt/paymentTransactionNsu/paymentUrl
+//         and paymentMethod == 'infinitepay' are server-only via Cloud Functions / Admin SDK):
+//   - orderNumber: string (4..20, alphanumeric + hyphens, e.g. "KIT-4821")
+//   - customerName: string (2..80) [PII]
+//   - customerPhone: string (10..15 digits) [PII]
+//   - fulfillmentType: 'delivery' | 'pickup'
+//   - deliveryAddress: string (5..250 if delivery; 0..250 if pickup) [PII]
+//   - items: list of OrderItem maps (1..30 items; Firestore Rules cannot iterate arbitrary arrays,
+//            so index 0 is deeply validated and 1-item subtotal consistency is enforced)
+//   - subtotal: int (1..5000000 cents)
+//   - deliveryFee: int (0..500000 cents; must be 0 when pickup)
+//   - total: int (== subtotal + deliveryFee)
+//   - paymentMethod: 'pix' | 'credit_card' | 'debit_card' | 'cash' (never 'infinitepay' from client)
+//   - changeFor: int | null (null, or int in [total..5000000] ONLY when paymentMethod == 'cash')
+//   - status: OrderStatus (must be 'pending' on create)
+//   - createdAt: timestamp (must equal request.time / serverTimestamp() on create; immutable)
+// Access:
+//   - create: public with strict schema & business validation (rejects online-payment fields/methods)
+//   - read, delete: admin only (ZERO public read/list — protects customer PII)
+//   - update: admin only, strictly limited to updating the 'status' field to a valid OrderStatus
+//             (paymentStatus and all other server-managed payment fields remain immutable from client SDKs)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verified admin authority: UID must exist in /admins with active == true
+    function isAdmin() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;
+    }
+
+    function hasExactFields(data, fields) {
+      return data.keys().hasOnly(fields) && data.keys().hasAll(fields);
+    }
+
+    function isValidString(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    function isValidSlug(slug) {
+      return isValidString(slug, 2, 80)
+        && slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$');
+    }
+
+    function isValidDigitsPhone(phone) {
+      return phone is string && phone.matches('^[0-9]{10,15}$');
+    }
+
+    // Mirrors src/utils/imageValidation.ts: empty, safe local /assets/ path, or https:// image URL
+    function isValidProductImageUrl(url) {
+      return url is string
+        && url.size() <= 500
+        && (
+          url == ''
+          || (
+            url.matches('^/assets/.+\\.(jpg|jpeg|png|webp|svg|JPG|JPEG|PNG|WEBP|SVG)$')
+            && !url.matches('.*\\.\\..*')
+          )
+          || url.matches('^https://.+\\.(jpg|jpeg|png|webp|JPG|JPEG|PNG|WEBP)(\\?.*)?$')
+        );
+    }
+
+    function isValidInfinitePayHandle(handle) {
+      return handle is string
+        && handle.size() <= 60
+        && (handle == '' || handle.matches('^[a-zA-Z0-9._-]{2,60}$'));
+    }
+
+    // Client-submitted orders only (InfinitePay orders are created exclusively by Cloud Functions via Admin SDK)
+    function isValidPaymentMethod(method) {
+      return method is string
+        && method in ['pix', 'credit_card', 'debit_card', 'cash'];
+    }
+
+    function isValidOrderStatus(status) {
+      return status is string
+        && status in ['pending', 'preparing', 'out_for_delivery', 'completed', 'cancelled'];
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in both create and update rules)
+    // ===============================================================
+
+    function isValidStoreConfig(data) {
+      return data.keys().hasOnly([
+          'name', 'legalName', 'cnpj', 'whatsappNumber', 'address',
+          'openingHoursText', 'isOpen', 'deliveryEnabled', 'pickupEnabled',
+          'deliveryFee', 'minOrderValue', 'paymentMethods', 'pixKey',
+          'infinitePayHandle', 'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'name', 'legalName', 'cnpj', 'whatsappNumber', 'address',
+          'openingHoursText', 'isOpen', 'deliveryEnabled', 'pickupEnabled',
+          'deliveryFee', 'minOrderValue', 'paymentMethods', 'pixKey', 'updatedAt'
+        ])
+        && isValidString(data.name, 2, 100)
+        && isValidString(data.legalName, 2, 120)
+        && isValidString(data.cnpj, 11, 20)
+        && data.whatsappNumber is string
+        && (data.whatsappNumber == '' || isValidDigitsPhone(data.whatsappNumber))
+        && isValidString(data.address, 5, 250)
+        && isValidString(data.openingHoursText, 0, 250)
+        && data.isOpen is bool
+        && data.deliveryEnabled is bool
+        && data.pickupEnabled is bool
+        && (data.deliveryEnabled || data.pickupEnabled)
+        && data.deliveryFee is int && data.deliveryFee >= 0 && data.deliveryFee <= 500000
+        && data.minOrderValue is int && data.minOrderValue >= 0 && data.minOrderValue <= 5000000
+        && data.paymentMethods is list
+        && data.paymentMethods.size() >= 1
+        && data.paymentMethods.size() <= 5
+        && data.paymentMethods.hasOnly(['pix', 'credit_card', 'debit_card', 'cash', 'infinitepay'])
+        && isValidString(data.pixKey, 0, 140)
+        && (
+          !('infinitePayHandle' in data)
+          || isValidInfinitePayHandle(data.infinitePayHandle)
+        )
+        && data.updatedAt is int && data.updatedAt >= 0 && data.updatedAt <= 9999999999999;
+    }
+
+    function isValidCategory(data) {
+      return hasExactFields(data, ['name', 'slug', 'order', 'active'])
+        && isValidString(data.name, 2, 60)
+        && isValidSlug(data.slug)
+        && data.order is int && data.order >= 0 && data.order <= 100000
+        && data.active is bool;
+    }
+
+    function isValidProductVariant(variant) {
+      return variant is map
+        && variant.keys().hasOnly(['id', 'name', 'price', 'promotionalPrice', 'available'])
+        && variant.keys().hasAll(['id', 'name', 'price', 'available'])
+        && isValidString(variant.id, 1, 80)
+        && isValidString(variant.name, 1, 60)
+        && variant.price is int && variant.price > 0 && variant.price <= 5000000
+        && (
+          !('promotionalPrice' in variant)
+          || variant.promotionalPrice == null
+          || (
+            variant.promotionalPrice is int
+            && variant.promotionalPrice > 0
+            && variant.promotionalPrice < variant.price
+          )
+        )
+        && variant.available is bool;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasOnly([
+          'categoryId', 'name', 'slug', 'description', 'imageUrl',
+          'price', 'promotionalPrice', 'hasVariants', 'variantLabel',
+          'variants', 'servesCount', 'isFeatured', 'isDailySpecial',
+          'available', 'active', 'order'
+        ])
+        && data.keys().hasAll([
+          'categoryId', 'name', 'slug', 'description', 'imageUrl',
+          'price', 'hasVariants', 'isFeatured', 'isDailySpecial',
+          'available', 'active', 'order'
+        ])
+        && isValidString(data.categoryId, 1, 128)
+        && isValidString(data.name, 2, 100)
+        && isValidSlug(data.slug)
+        && isValidString(data.description, 0, 500)
+        && isValidProductImageUrl(data.imageUrl)
+        && data.price is int && data.price > 0 && data.price <= 5000000
+        && (
+          !('promotionalPrice' in data)
+          || data.promotionalPrice == null
+          || (
+            data.promotionalPrice is int
+            && data.promotionalPrice > 0
+            && data.promotionalPrice < data.price
+          )
+        )
+        && data.hasVariants is bool
+        && (
+          !('variantLabel' in data)
+          || isValidString(data.variantLabel, 0, 60)
+        )
+        && (
+          (
+            data.hasVariants == true
+            && 'variants' in data
+            && data.variants is list
+            && data.variants.size() >= 1
+            && data.variants.size() <= 20
+            && isValidProductVariant(data.variants[0])
+          )
+          || (
+            data.hasVariants == false
+            && (
+              !('variants' in data)
+              || (data.variants is list && data.variants.size() == 0)
+            )
+          )
+        )
+        && (
+          !('servesCount' in data)
+          || data.servesCount == null
+          || (data.servesCount is int && data.servesCount >= 1 && data.servesCount <= 50)
+        )
+        && data.isFeatured is bool
+        && data.isDailySpecial is bool
+        && data.available is bool
+        && data.active is bool
+        && data.order is int && data.order >= 0 && data.order <= 100000;
+    }
+
+    function isValidOrderItem(item) {
+      return item is map
+        && hasExactFields(item, [
+          'productId', 'productName', 'variantId', 'variantName',
+          'unitPrice', 'quantity', 'notes', 'subtotal'
+        ])
+        && isValidString(item.productId, 1, 128)
+        && isValidString(item.productName, 1, 100)
+        && (item.variantId == null || isValidString(item.variantId, 1, 80))
+        && (item.variantName == null || isValidString(item.variantName, 1, 80))
+        && item.unitPrice is int && item.unitPrice > 0 && item.unitPrice <= 5000000
+        && item.quantity is int && item.quantity >= 1 && item.quantity <= 50
+        && isValidString(item.notes, 0, 200)
+        && item.subtotal is int
+        && item.subtotal == item.unitPrice * item.quantity
+        && item.subtotal <= 5000000;
+    }
+
+    function isValidNewOrder(data) {
+      return hasExactFields(data, [
+          'orderNumber', 'customerName', 'customerPhone', 'fulfillmentType',
+          'deliveryAddress', 'items', 'subtotal', 'deliveryFee', 'total',
+          'paymentMethod', 'changeFor', 'status', 'createdAt'
+        ])
+        && data.status == 'pending'
+        && isValidString(data.orderNumber, 4, 20)
+        && data.orderNumber.matches('^[A-Za-z0-9-]+$')
+        && isValidString(data.customerName, 2, 80)
+        && isValidDigitsPhone(data.customerPhone)
+        && data.fulfillmentType in ['delivery', 'pickup']
+        && data.deliveryAddress is string
+        && (
+          (data.fulfillmentType == 'pickup' && data.deliveryAddress.size() <= 250)
+          || (
+            data.fulfillmentType == 'delivery'
+            && data.deliveryAddress.size() >= 5
+            && data.deliveryAddress.size() <= 250
+          )
+        )
+        && data.items is list
+        && data.items.size() >= 1
+        && data.items.size() <= 30
+        && isValidOrderItem(data.items[0])
+        && data.subtotal is int && data.subtotal > 0 && data.subtotal <= 5000000
+        && (data.items.size() != 1 || data.subtotal == data.items[0].subtotal)
+        && data.deliveryFee is int && data.deliveryFee >= 0 && data.deliveryFee <= 500000
+        && (data.fulfillmentType == 'delivery' || data.deliveryFee == 0)
+        && data.total is int && data.total == data.subtotal + data.deliveryFee
+        && isValidPaymentMethod(data.paymentMethod)
+        && (
+          data.changeFor == null
+          || (
+            data.paymentMethod == 'cash'
+            && data.changeFor is int
+            && data.changeFor >= data.total
+            && data.changeFor <= 5000000
+          )
+        )
+        && data.createdAt == request.time;
+    }
+
+    function isValidOrderStatusUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && 'status' in request.resource.data
+        && isValidOrderStatus(request.resource.data.status);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Admins: managed exclusively in the Firebase Console (no list, no client writes)
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId);
+      allow list: if false;
+      allow write: if false;
+    }
+
+    // Store configuration: singleton doc 'main' (public get, no public list, admin read/write)
+    match /storeConfig/{docId} {
+      allow get: if docId == 'main';
+      allow list: if isAdmin() && docId == 'main';
+      allow create, update: if isAdmin() && docId == 'main' && isValidStoreConfig(request.resource.data);
+      allow delete: if isAdmin() && docId == 'main';
+    }
+
+    // Categories: public reads only active categories; admin manages all
+    match /categories/{categoryId} {
+      allow read: if isAdmin() || resource.data.active == true;
+      allow create, update: if isAdmin() && isValidCategory(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Products: public reads only active products; admin manages all
+    match /products/{productId} {
+      allow read: if isAdmin() || resource.data.active == true;
+      allow create, update: if isAdmin() && isValidProduct(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Orders: public create with strict validation; ZERO public read; admin read/delete/status-update
+    match /orders/{orderId} {
+      allow create: if isValidNewOrder(request.resource.data);
+      allow read, delete: if isAdmin();
+      allow update: if isAdmin() && isValidOrderStatusUpdate();
+    }
+
+    // Default deny for any other collection or subcollection
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

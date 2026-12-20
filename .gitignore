@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+functions/lib/
+
+# Local environment files (never commit credentials/instance configs)
+.env
+.env.*
+!.env.example
+*.local
+
+# Firebase local logs & cache
+.firebase/
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+ui-debug.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+
+# Raw source assets (optimized outputs live in public/)
+raw-products/

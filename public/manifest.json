@@ -1,0 +1,17 @@
+{
+  "name": "A Kitandellas Lanchonete Caseira",
+  "short_name": "Kitandellas",
+  "description": "Cardápio digital de A Kitandellas Lanchonete Caseira — faça seu pedido para entrega ou retirada.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF7F2",
+  "theme_color": "#C83226",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/assets/logo-kitandellas-equilibrada.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
