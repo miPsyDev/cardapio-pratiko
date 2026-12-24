@@ -29,7 +29,20 @@ function mapCategory(id: string, data: Record<string, unknown>): Category {
   };
 }
 
+const SAFE_CSS_COLOR_REGEX =
+  /^(#[0-9a-fA-F]{3,8}|(rgb|hsl)a?\([\d\s.,/%+-]+\))$/;
+
+function parseOptionalColor(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || !SAFE_CSS_COLOR_REGEX.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 function mapProduct(id: string, data: Record<string, unknown>): Product {
+  const bgColor = parseOptionalColor(data.bgColor);
+  const placeholderColor = parseOptionalColor(data.placeholderColor);
+
   return {
     id,
     categoryId: String(data.categoryId ?? ''),
@@ -53,6 +66,8 @@ function mapProduct(id: string, data: Record<string, unknown>): Product {
     available: data.available !== false,
     active: Boolean(data.active),
     order: typeof data.order === 'number' ? data.order : 0,
+    ...(bgColor ? { bgColor } : {}),
+    ...(placeholderColor ? { placeholderColor } : {}),
   };
 }
 

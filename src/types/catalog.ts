@@ -34,6 +34,12 @@ export interface Product {
   available: boolean;
   active: boolean;
   order: number;
+  /** Cor opcional de fundo/placeholder (somente leitura; não gravada no Firestore). */
+  bgColor?: string;
+  placeholderColor?: string;
 }
 
-export type ProductInput = Omit<Product, 'id'>;
+export type ProductInput = Omit<
+  Product,
+  'id' | 'bgColor' | 'placeholderColor'
+>;

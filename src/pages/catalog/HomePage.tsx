@@ -312,6 +312,7 @@ export function HomePage() {
                       variant="horizontal"
                       categorySlug={DAILY_SPECIAL_CATEGORY_SLUG}
                       highlighted
+                      blurUpImage
                     />
                   ))}
                 </div>

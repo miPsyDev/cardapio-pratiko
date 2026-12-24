@@ -122,17 +122,20 @@ export function CategoryPage() {
                 }
               >
                 {filteredProducts.map((product) => (
-                  <ProductCard
-                    key={product.id}
-                    product={product}
-                    onOpenDetail={setSelectedProduct}
-                    variant={
-                      GRID_CATEGORY_SLUGS.has(category.slug.trim().toLowerCase())
-                        ? 'grid'
-                        : 'horizontal'
-                    }
-                    categorySlug={category.slug}
-                  />
+                    <ProductCard
+                      key={product.id}
+                      product={product}
+                      onOpenDetail={setSelectedProduct}
+                      variant={
+                        GRID_CATEGORY_SLUGS.has(category.slug.trim().toLowerCase())
+                          ? 'grid'
+                          : 'horizontal'
+                      }
+                      categorySlug={category.slug}
+                      blurUpImage={
+                        category.slug.trim().toLowerCase() === 'especial-do-dia'
+                      }
+                    />
                 ))}
               </div>
             )}

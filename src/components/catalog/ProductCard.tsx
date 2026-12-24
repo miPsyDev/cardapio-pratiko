@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Minus, Plus, Users } from 'lucide-react';
 import {
   LOGO_EMBLEM_URL,
@@ -13,6 +13,7 @@ import { normalizeText } from '../../utils/normalize';
 import { Badge } from '../ui/Badge';
 
 const GRID_CATEGORY_SLUGS = new Set(['bebidas', 'variedades']);
+const loadedBlurUpUrls = new Set<string>();
 
 export type ProductCardVariant = 'horizontal' | 'grid';
 
@@ -22,6 +23,8 @@ interface ProductCardProps {
   highlighted?: boolean;
   variant?: ProductCardVariant;
   categorySlug?: string;
+  /** Ativa efeito blur-up progressivo com fundo LQIP suave apenas na foto (ex.: Especial do Dia). */
+  blurUpImage?: boolean;
 }
 
 function getCleanDescription(name: string, description?: string | null): string {
@@ -41,6 +44,7 @@ export function ProductCard({
   highlighted = false,
   variant,
   categorySlug,
+  blurUpImage = false,
 }: ProductCardProps) {
   const addItem = useCartStore((state) => state.addItem);
   const updateQuantity = useCartStore((state) => state.updateQuantity);
@@ -94,6 +98,41 @@ export function ProductCard({
     imageState.key === candidatesKey ? imageState.index : 0;
   const imgSrc = imageCandidates[currentImageIndex] ?? LOGO_EMBLEM_URL;
 
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(() =>
+    blurUpImage && loadedBlurUpUrls.has(imgSrc) ? imgSrc : null,
+  );
+  const isImageLoaded =
+    !blurUpImage || loadedSrc === imgSrc || loadedBlurUpUrls.has(imgSrc);
+
+  useLayoutEffect(() => {
+    if (!blurUpImage) return;
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) {
+      loadedBlurUpUrls.add(imgSrc);
+      setLoadedSrc(imgSrc);
+    }
+  }, [blurUpImage, imgSrc]);
+
+  const customPlaceholderColor = blurUpImage
+    ? (product.placeholderColor?.trim() || product.bgColor?.trim() || undefined)
+    : undefined;
+  const blurUpContainerStyle = customPlaceholderColor
+    ? { backgroundColor: customPlaceholderColor }
+    : undefined;
+  const blurUpContainerBgClass = blurUpImage
+    ? customPlaceholderColor
+      ? ''
+      : 'bg-gradient-to-br from-[#FDF3D7] via-[#F6DFC2] to-[#E7BC9E]'
+    : 'bg-brand-accent/40';
+  const blurUpImgClass = blurUpImage
+    ? `motion-safe:transition-all motion-safe:duration-700 motion-safe:ease-out motion-reduce:transition-none ${
+        isImageLoaded
+          ? 'motion-safe:opacity-100 motion-safe:blur-0 motion-safe:scale-100'
+          : 'motion-safe:opacity-0 motion-safe:blur-[8px] motion-safe:scale-[1.03]'
+      } motion-reduce:opacity-100 motion-reduce:blur-0 motion-reduce:scale-100`
+    : '';
+
   const pricing = getProductDisplayPricing(product);
   const isSoldOut = !product.available;
   const cleanDescription = getCleanDescription(product.name, product.description);
@@ -101,6 +140,12 @@ export function ProductCard({
     isSoldOut ||
     (!isSoldOut && Boolean(pricing.discountPercent)) ||
     Boolean(product.servesCount && product.servesCount > 0);
+
+  const handleImageLoad = () => {
+    if (!blurUpImage) return;
+    loadedBlurUpUrls.add(imgSrc);
+    setLoadedSrc(imgSrc);
+  };
 
   const handleImageError = (event: React.SyntheticEvent<HTMLImageElement>) => {
     const nextIndex = currentImageIndex + 1;
@@ -110,6 +155,9 @@ export function ProductCard({
     }
     if (event.currentTarget.getAttribute('src') !== PLACEHOLDER_PRODUCT_IMAGE) {
       event.currentTarget.src = PLACEHOLDER_PRODUCT_IMAGE;
+    }
+    if (blurUpImage) {
+      setLoadedSrc(imgSrc);
     }
   };
 
@@ -215,14 +263,19 @@ export function ProductCard({
         } ${isSoldOut ? 'opacity-75' : ''}`}
       >
         <div className="space-y-2">
-          <div className="relative aspect-square w-full overflow-hidden rounded-xl bg-brand-accent/40">
+          <div
+            style={blurUpContainerStyle}
+            className={`relative aspect-square w-full overflow-hidden rounded-xl ${blurUpContainerBgClass}`}
+          >
             <img
+              ref={imgRef}
               src={imgSrc}
               alt=""
               loading="lazy"
               decoding="async"
+              onLoad={blurUpImage ? handleImageLoad : undefined}
               onError={handleImageError}
-              className="aspect-square h-full w-full object-cover object-center"
+              className={`aspect-square h-full w-full object-cover object-center ${blurUpImgClass}`}
             />
             {isSoldOut && (
               <Badge tone="danger" className="absolute top-1.5 left-1.5 shadow-xs">
@@ -349,14 +402,21 @@ export function ProductCard({
         </div>
       </div>
 
-      <img
-        src={imgSrc}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        onError={handleImageError}
-        className="w-24 h-24 sm:w-28 sm:h-28 shrink-0 self-center rounded-xl bg-brand-accent/40 object-cover object-center"
-      />
+      <div
+        style={blurUpContainerStyle}
+        className={`relative aspect-square w-24 h-24 sm:w-28 sm:h-28 shrink-0 self-center overflow-hidden rounded-xl ${blurUpContainerBgClass}`}
+      >
+        <img
+          ref={imgRef}
+          src={imgSrc}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onLoad={blurUpImage ? handleImageLoad : undefined}
+          onError={handleImageError}
+          className={`block h-full w-full object-cover object-center ${blurUpImgClass}`}
+        />
+      </div>
     </article>
   );
 }
